@@ -1,0 +1,130 @@
+
+# New endpoints for web-based check-in/check-out
+@router.get("/attendance/status")
+def get_attendance_status(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user)
+):
+    """Get today's attendance status for current logged-in user"""
+    # Get employee for current user
+    employee = db.query(models.Employee).filter(
+        models.Employee.user_id == current_user.id
+    ).first()
+    
+    if not employee:
+        raise HTTPException(status_code=404, detail="Employee profile not found")
+    
+    # Get today's attendance
+    today = date.today()
+    attendance = db.query(models.Attendance).filter(
+        models.Attendance.employee_id == employee.id,
+        models.Attendance.date == today
+    ).first()
+    
+    if not attendance or not attendance.check_in_time:
+        return {
+            "isCheckedIn": False,
+            "employee_id": employee.id
+        }
+    
+    return {
+        "isCheckedIn": True,
+        "employee_id": employee.id,
+        "check_in_time": attendance.check_in_time.isoformat(),
+        "check_out_time": attendance.check_out_time.isoformat() if attendance.check_out_time else None,
+        "total_hours": attendance.total_hours
+    }
+
+@router.post("/attendance/check-in")
+def web_check_in(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user)
+):
+    """Web-based check-in for current logged-in user"""
+    # Get employee for current user
+    employee = db.query(models.Employee).filter(
+        models.Employee.user_id == current_user.id
+    ).first()
+    
+    if not employee:
+        raise HTTPException(status_code=404, detail="Employee profile not found")
+    
+    # Check if already checked in today
+    today = date.today()
+    existing = db.query(models.Attendance).filter(
+        models.Attendance.employee_id == employee.id,
+        models.Attendance.date == today
+    ).first()
+    
+    if existing and existing.check_in_time:
+        raise HTTPException(status_code=400, detail="Already checked in today")
+    
+    current_time = datetime.now()
+    
+    # Create or update attendance
+    if existing:
+        existing.check_in_time = current_time
+        db.commit()
+        db.refresh(existing)
+        return {
+            "message": "Checked in successfully",
+            "check_in_time": existing.check_in_time.isoformat()
+        }
+    else:
+        attendance = models.Attendance(
+            employee_id=employee.id,
+            date=today,
+            check_in_time=current_time,
+            total_hours=0.0
+        )
+        db.add(attendance)
+        db.commit()
+        db.refresh(attendance)
+        return {
+            "message": "Checked in successfully",
+            "check_in_time": attendance.check_in_time.isoformat()
+        }
+
+@router.post("/attendance/check-out")
+def web_check_out(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user)
+):
+    """Web-based check-out for current logged-in user"""
+    # Get employee for current user
+    employee = db.query(models.Employee).filter(
+        models.Employee.user_id == current_user.id
+    ).first()
+    
+    if not employee:
+        raise HTTPException(status_code=404, detail="Employee profile not found")
+    
+    # Get today's attendance
+    today = date.today()
+    attendance = db.query(models.Attendance).filter(
+        models.Attendance.employee_id == employee.id,
+        models.Attendance.date == today
+    ).first()
+    
+    if not attendance or not attendance.check_in_time:
+        raise HTTPException(status_code=400, detail="Not checked in yet")
+    
+    if attendance.check_out_time:
+        raise HTTPException(status_code=400, detail="Already checked out today")
+    
+    # Set check-out time and calculate hours
+    current_time = datetime.now()
+    attendance.check_out_time = current_time
+    attendance.total_hours = calculate_hours(
+        attendance.check_in_time,
+        attendance.check_out_time
+    )
+    
+    db.commit()
+    db.refresh(attendance)
+    
+    return {
+        "message": "Checked out successfully",
+        "check_out_time": attendance.check_out_time.isoformat(),
+        "total_hours": attendance.total_hours
+    }

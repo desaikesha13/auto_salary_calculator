@@ -1,0 +1,94 @@
+
+# Mark attendance for specific employee (Admin/HR only)
+@router.post("/attendance/mark/{employee_id}")
+def mark_employee_attendance(
+    employee_id: int,
+    action: str,  # "check-in" or "check-out"
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_role([models.UserRole.ADMIN, models.UserRole.HR]))
+):
+    """Admin/HR can mark attendance for any employee"""
+    from datetime import datetime
+    
+    # Verify employee exists
+    employee = db.query(models.Employee).filter(models.Employee.id == employee_id).first()
+    if not employee:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    
+    today = date.today()
+    attendance = db.query(models.Attendance).filter(
+        models.Attendance.employee_id == employee_id,
+        models.Attendance.date == today
+    ).first()
+    
+    current_time = datetime.now()
+    
+    if action == "check-in":
+        if attendance and attendance.check_in_time:
+            raise HTTPException(status_code=400, detail="Employee already checked in today")
+        
+        if attendance:
+            attendance.check_in_time = current_time
+        else:
+            attendance = models.Attendance(
+                employee_id=employee_id,
+                date=today,
+                check_in_time=current_time,
+                total_hours=0.0
+            )
+            db.add(attendance)
+        
+        db.commit()
+        db.refresh(attendance)
+        return {
+            "message": "Employee checked in successfully",
+            "employee_id": employee_id,
+            "check_in_time": current_time.isoformat()
+        }
+    
+    elif action == "check-out":
+        if not attendance or not attendance.check_in_time:
+            raise HTTPException(status_code=400, detail="Employee not checked in yet")
+        
+        if attendance.check_out_time:
+            raise HTTPException(status_code=400, detail="Employee already checked out today")
+        
+        attendance.check_out_time = current_time
+        time_diff = current_time - attendance.check_in_time
+        attendance.total_hours = time_diff.total_seconds() / 3600
+        
+        db.commit()
+        db.refresh(attendance)
+        return {
+            "message": "Employee checked out successfully",
+            "employee_id": employee_id,
+            "check_out_time": current_time.isoformat(),
+            "total_hours": attendance.total_hours
+        }
+    
+    else:
+        raise HTTPException(status_code=400, detail="Invalid action. Use 'check-in' or 'check-out'")
+
+# Get today's attendance for all employees (for UI status display)
+@router.get("/attendance/today")
+def get_today_attendance_all(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_role([models.UserRole.ADMIN, models.UserRole.HR]))
+):
+    """Get today's attendance status for all employees"""
+    today = date.today()
+    attendances = db.query(models.Attendance).filter(
+        models.Attendance.date == today
+    ).all()
+    
+    return [
+        {
+            "id": att.id,
+            "employee_id": att.employee_id,
+            "date": str(att.date),
+            "check_in_time": att.check_in_time.isoformat() if att.check_in_time else None,
+            "check_out_time": att.check_out_time.isoformat() if att.check_out_time else None,
+            "total_hours": att.total_hours
+        }
+        for att in attendances
+    ]
